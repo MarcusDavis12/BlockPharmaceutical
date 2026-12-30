@@ -1,0 +1,43 @@
+# Build output
+/build/
+*.test
+*.out
+*.prof
+
+# Local networks and node homes (contain unencrypted validator keys)
+/.localnet/
+.blockpharmad/
+
+# Deployment addresses and quickstart files
+/deployment.json
+/demo/
+
+# Signing keys, passwords and environment files
+*.key
+*.pem
+/password
+.env
+.env.*
+!.env.example
+
+# Private records: names, licences, patient details, salts, evidence.
+# The bpharm CLI writes the salt files next to the originals.
+*.sealed.json
+*.commitment.json
+*.order.json
+/private/
+
+# Internal planning notes
+/IMPLEMENTATION_PLAN.md
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Editors, tools and operating systems
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
