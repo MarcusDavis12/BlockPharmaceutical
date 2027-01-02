@@ -1,7 +1,6 @@
 package contracts_test
 
 import (
-	"math/big"
 	"testing"
 	"time"
 
@@ -252,28 +251,15 @@ func TestPatientsServedWhenPharmacyBondFalls(t *testing.T) {
 	e.dispense(c.p, c.doc, ids[0], 100)
 }
 
-func TestRetirement(t *testing.T) {
-	e := newEnv(t)
-	c := e.chain()
-	ids := e.commission(c.m, 100, 1)
-	e.handoff(c.m, c.d, ids)
-	tx, err := e.SupplyChain.ConfirmRetirement(c.lab.worker, ids[0], hash1)
-	e.refuse("WrongStatus", tx, err)
-	e.ok(e.SupplyChain.RequestRetirement(c.d.worker, ids[0], hash1))
-	tx, err = e.SupplyChain.ConfirmRetirement(c.d.worker, ids[0], hash1)
-	e.refuse("WrongRole", tx, err)
-	e.ok(e.SupplyChain.CancelRetirement(c.d.worker, ids[0]))
-	e.ok(e.SupplyChain.RequestRetirement(c.d.worker, ids[0], hash1))
-	e.ok(e.SupplyChain.ConfirmRetirement(c.lab.worker, ids[0], hash1))
-	e.unitStatus(ids[0], retired)
-	e.eq("manufacturer released", e.account(c.m).Locked, big.NewInt(0))
-	e.eq("distributor released", e.account(c.d).Locked, big.NewInt(0))
-}
-
 func TestFullBatchFitsInABlock(t *testing.T) {
 	e := newEnv(t)
 	c := e.chain()
 	ids := e.commission(c.m, 1, 100)
 	e.handoff(c.m, c.d, ids)
 	e.handoff(c.d, c.p, ids)
+	r := e.retire(c.p, ids)
+	e.ok(e.SupplyChain.RuleRetirement(c.lab.worker, r, true, hash1))
+	e.warp(14 * day)
+	e.ok(e.SupplyChain.FinalizeRetirement(c.p.worker, r))
+	e.unitStatus(ids[99], retired)
 }

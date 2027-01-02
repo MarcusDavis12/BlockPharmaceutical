@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
+	ethparams "github.com/ethereum/go-ethereum/params"
 
 	"cosmossdk.io/math"
 
@@ -59,6 +60,13 @@ func CustomizeGenesis(cdc codec.JSONCodec, gs GenesisState) {
 	evm.Params.ExtendedDenomOptions = &evmtypes.ExtendedDenomOptions{ExtendedDenom: BaseDenom}
 	evm.Params.ActiveStaticPrecompiles = nil
 	evm.Params.AccessControl.Create = evmtypes.AccessControlType{AccessType: evmtypes.AccessTypePermissioned}
+	// BLOCKHASH reads past hashes from this contract and returns zero without it,
+	// which would make every lab draw predictable.
+	for _, p := range evmtypes.DefaultPreinstalls {
+		if common.HexToAddress(p.Address) == ethparams.HistoryStorageAddress {
+			evm.Preinstalls = append(evm.Preinstalls, p)
+		}
+	}
 	gs[evmtypes.ModuleName] = cdc.MustMarshalJSON(evm)
 
 	gs[feemarkettypes.ModuleName] = cdc.MustMarshalJSON(feemarkettypes.DefaultGenesisState())

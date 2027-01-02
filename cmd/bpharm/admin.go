@@ -206,15 +206,18 @@ func govCmd(s *session) *cobra.Command {
 			}
 			return map[string]sendFunc{
 				"bond rates": func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
-					return c.Vault.SetBondRates(o, r.ManufacturerFloor, r.DistributorFloor, r.PharmacyFloor, r.BondPerMonthlyDose)
+					return c.Vault.SetBondRates(o, r.ManufacturerFloor, r.DistributorFloor, r.PharmacyFloor, r.PrescriberFloor, r.LabFloor, r.BondPerMonthlyDose)
 				},
 				"lock rates": func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
 					return c.SupplyChain.SetLockRates(o, r.LockPerDose, r.ExcessMultiplier)
 				},
+				"retirement rules": func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
+					return c.SupplyChain.SetRetirementRules(o, r.Retirement)
+				},
 				"report rules": func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
 					return c.Reports.SetParams(o, r.Reports)
 				},
-			}, []string{"bond rates", "lock rates", "report rules"}, nil
+			}, []string{"bond rates", "lock rates", "retirement rules", "report rules"}, nil
 		})
 	terms := s.txCmd("set-terms FILE", "Set the terms that new members accept", 1, func(args []string) (sendFunc, error) {
 		text, err := os.ReadFile(args[0])
@@ -239,7 +242,15 @@ func govCmd(s *session) *cobra.Command {
 				return c.Policy.SetFacilityMultiplier(o, f, bps)
 			}, err
 		})
-	return group("gov", "Governance actions", accept, apply, terms, fund, facility)
+	assign := s.txCmd("assign-retirement-lab RETIREMENT LAB", "Choose the lab for a retirement request whose draw lapsed", 2,
+		func(args []string) (sendFunc, error) {
+			id, err1 := parseRetirement(args[0])
+			lab, err2 := parseOrg(args[1])
+			return func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
+				return c.SupplyChain.AssignLapsedRetirement(o, id, lab)
+			}, errors.Join(err1, err2)
+		})
+	return group("gov", "Governance actions", accept, apply, terms, fund, facility, assign)
 }
 
 func fundCmd(s *session) *cobra.Command {

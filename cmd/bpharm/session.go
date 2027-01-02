@@ -203,6 +203,14 @@ func parseCase(s string) (*big.Int, error) {
 	return n, nil
 }
 
+func parseRetirement(s string) (uint32, error) {
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 {
+		return 0, fmt.Errorf("%q is not a retirement number", s)
+	}
+	return uint32(n), nil
+}
+
 // names maps a contract enum to words.
 type names []string
 
@@ -223,9 +231,10 @@ func (n names) parse(s string) (uint8, error) {
 }
 
 var (
-	roles      = names{"none", "manufacturer", "distributor", "pharmacy", "prescriber", "lab"}
-	facilities = names{"none", "retail", "hospital", "hospice", "cancer-center"}
-	unitStates = names{"unknown", "in stock", "in transit", "retirement requested", "dispensed", "retired", "condemned"}
-	caseKinds  = names{"tampering", "missing", "abnormal volume"}
-	caseStates = names{"unknown", "open", "contested", "upheld", "rejected", "voided"}
+	roles            = names{"none", "manufacturer", "distributor", "pharmacy", "prescriber", "lab"}
+	facilities       = names{"none", "retail", "hospital", "hospice", "cancer-center"}
+	unitStates       = names{"unknown", "in stock", "in transit", "retirement requested", "dispensed", "retired", "condemned", "retirement confirmed"}
+	retirementStates = names{"unknown", "waiting for a lab draw", "with a lab", "confirmed", "rejected"}
+	caseKinds        = names{"tampering", "missing", "abnormal volume"}
+	caseStates       = names{"unknown", "open", "contested", "upheld", "rejected", "voided"}
 )

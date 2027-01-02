@@ -31,7 +31,7 @@ func rootCmd() *cobra.Command {
 	f.StringVar(&s.keyFile, "key", env("BPHARM_KEY", ""), "encrypted key file of the signer (BPHARM_KEY)")
 	f.StringVar(&s.passwordFile, "password-file", env("BPHARM_PASSWORD_FILE", ""), "file holding the key password; prompts if unset (BPHARM_PASSWORD_FILE)")
 	root.AddCommand(keyCmd(s), configCmd(), deployCmd(s), govCmd(s), fundCmd(s), orgCmd(s), workerCmd(s),
-		bondCmd(s), unitCmd(s), rxCmd(s), reportCmd(s))
+		bondCmd(s), unitCmd(s), rxCmd(s), retirementCmd(s), reportCmd(s))
 	return root
 }
 

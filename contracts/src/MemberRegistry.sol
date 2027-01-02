@@ -16,7 +16,7 @@ contract MemberRegistry is Ownable2Step {
         bool suspended;
         address admin;
         address pendingAdmin;
-        uint64 monthlyDoses; // approved volume; sets the join bond and a pharmacy's baseline
+        uint64 monthlyDoses; // approved volume; sets the bond and a pharmacy's baseline
         bytes32 credentialCommitment; // salted hash of the off-chain licence record
         bytes32 acceptedTerms; // hash of the terms (incl. lab rulings) accepted on joining
     }
@@ -85,10 +85,10 @@ contract MemberRegistry is Ownable2Step {
         onlyOwner
         returns (uint32 orgId)
     {
-        bool bonded = role == Role.Manufacturer || role == Role.Distributor || role == Role.Pharmacy;
+        bool hasVolume = role != Role.Lab;
         if (
             role == Role.None || admin == address(0) || credentialCommitment == 0
-                || (role == Role.Pharmacy) != (facility != Facility.None) || bonded != (monthlyDoses > 0)
+                || (role == Role.Pharmacy) != (facility != Facility.None) || hasVolume != (monthlyDoses > 0)
         ) revert InvalidOrg();
         orgId = ++orgCount;
         Org storage o = _orgs[orgId];
@@ -233,25 +233,6 @@ contract MemberRegistry is Ownable2Step {
 
     function labs() external view returns (uint32[] memory) {
         return _labs;
-    }
-
-    /// @notice An active lab other than `except`, each equally likely given `seed`.
-    /// Returns `except` only if it is the sole active lab, and 0 if there is none.
-    /// @dev Always scans every lab, so the gas used does not depend on the seed and
-    /// a wallet's estimate stays valid in a later block.
-    function pickLab(uint256 seed, uint32 except) external view returns (uint32) {
-        uint256 n = _labs.length;
-        uint32[] memory eligible = new uint32[](n);
-        uint256 count;
-        bool exceptActive;
-        for (uint256 i = 0; i < n; ++i) {
-            uint32 id = _labs[i];
-            if (!isActive(id)) continue;
-            if (id == except) exceptActive = true;
-            else eligible[count++] = id;
-        }
-        if (count > 0) return eligible[seed % count];
-        return exceptActive ? except : 0;
     }
 
     function _known(uint32 orgId) private view returns (Org storage o) {

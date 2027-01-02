@@ -18,7 +18,7 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
         uint256 locked; // held against units it handled and its own open reports
         uint256 withdrawing; // requested, waiting out the delay
         uint64 withdrawableAt;
-        uint32 holds; // open claims against the company
+        uint32 holds; // open claims against the company, or work assigned to a lab
     }
 
     IERC20 public immutable token;
@@ -38,7 +38,9 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
     mapping(uint32 => Account) private _accounts;
 
     event ModulesSet(address supplyChain, address reports);
-    event BondRatesSet(uint256 manufacturer, uint256 distributor, uint256 pharmacy, uint256 perMonthlyDose);
+    event BondRatesSet(
+        uint256 manufacturer, uint256 distributor, uint256 pharmacy, uint256 prescriber, uint256 lab, uint256 perMonthlyDose
+    );
     event TreatmentFundSet(address fund);
     event Deposited(uint32 indexed orgId, address indexed from, uint256 amount);
     event WithdrawalRequested(uint32 indexed orgId, uint256 amount, uint64 withdrawableAt);
@@ -47,6 +49,7 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
     event Locked(uint32 indexed orgId, uint256 amount);
     event Unlocked(uint32 indexed orgId, uint256 amount);
     event Slashed(uint32 indexed orgId, uint256 amount, uint32 indexed rewardedOrg, uint256 reward);
+    event FeePaid(uint32 indexed orgId, uint32 indexed lab, uint256 amount);
     event TreatmentPaid(address indexed fund, uint256 amount);
 
     error NotModule();
@@ -92,15 +95,21 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
         emit ModulesSet(supplyChain_, reports_);
     }
 
-    function setBondRates(uint256 manufacturer, uint256 distributor, uint256 pharmacy, uint256 perMonthlyDose)
-        external
-        onlyOwner
-    {
+    function setBondRates(
+        uint256 manufacturer,
+        uint256 distributor,
+        uint256 pharmacy,
+        uint256 prescriber,
+        uint256 lab,
+        uint256 perMonthlyDose
+    ) external onlyOwner {
         roleFloor[MemberRegistry.Role.Manufacturer] = manufacturer;
         roleFloor[MemberRegistry.Role.Distributor] = distributor;
         roleFloor[MemberRegistry.Role.Pharmacy] = pharmacy;
+        roleFloor[MemberRegistry.Role.Prescriber] = prescriber;
+        roleFloor[MemberRegistry.Role.Lab] = lab;
         bondPerMonthlyDose = perMonthlyDose;
-        emit BondRatesSet(manufacturer, distributor, pharmacy, perMonthlyDose);
+        emit BondRatesSet(manufacturer, distributor, pharmacy, prescriber, lab, perMonthlyDose);
     }
 
     function setTreatmentFund(address fund) external onlyOwner {
@@ -191,10 +200,11 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Take up to `amount` from a company. `rewardBps` of it goes to
-    /// `rewardedOrg`'s bond (0 for none) and the rest to addiction treatment.
+    /// `rewardedOrg`'s bond (0 for none), up to `fee` of what is left to the lab that
+    /// ruled (0 for none), and the rest to addiction treatment.
     /// @dev The total may fall below `locked`. The company then has no free bond
     /// and cannot take on new units until it tops up.
-    function slash(uint32 orgId, uint256 amount, uint32 rewardedOrg, uint256 rewardBps)
+    function slash(uint32 orgId, uint256 amount, uint32 rewardedOrg, uint256 rewardBps, uint32 lab, uint256 fee)
         external
         onlyModule
         returns (uint256 taken)
@@ -205,8 +215,25 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
         if (a.withdrawing > a.total) a.withdrawing = a.total;
         uint256 reward = rewardedOrg == 0 ? 0 : taken * rewardBps / 10_000;
         if (reward > 0) _accounts[rewardedOrg].total += reward;
-        treatmentBalance += taken - reward;
+        uint256 paid = lab == 0 ? 0 : Math.min(fee, taken - reward);
+        if (paid > 0) {
+            _accounts[lab].total += paid;
+            emit FeePaid(orgId, lab, paid);
+        }
+        treatmentBalance += taken - reward - paid;
         emit Slashed(orgId, taken, rewardedOrg, reward);
+    }
+
+    /// @notice Move a fee, locked earlier, from a company to the lab that did the work.
+    function payLockedFee(uint32 orgId, uint32 lab, uint256 amount) external onlyModule {
+        Account storage a = _accounts[orgId];
+        a.locked -= amount;
+        emit Unlocked(orgId, amount);
+        uint256 paid = Math.min(amount, a.total); // a slash may have emptied the account
+        a.total -= paid;
+        if (a.withdrawing > a.total) a.withdrawing = a.total;
+        _accounts[lab].total += paid;
+        emit FeePaid(orgId, lab, paid);
     }
 
     // --- views ---
@@ -229,6 +256,13 @@ contract BondVault is Ownable2Step, ReentrancyGuard {
     function isBonded(uint32 orgId) public view returns (bool) {
         Account storage a = _accounts[orgId];
         return a.total - a.withdrawing >= minimumBond(orgId);
+    }
+
+    /// @notice Enough bond for a prescriber's orders to be filled. Half the minimum, so
+    /// that one penalty does not cut its patients off.
+    function canPrescribe(uint32 orgId) external view returns (bool) {
+        Account storage a = _accounts[orgId];
+        return (a.total - a.withdrawing) * 2 >= minimumBond(orgId);
     }
 
     function _requireFree(uint32 orgId, uint256 amount) private view {

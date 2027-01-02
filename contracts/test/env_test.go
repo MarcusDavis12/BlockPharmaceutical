@@ -41,6 +41,7 @@ const (
 	dispensed
 	retired
 	condemned
+	retirementConfirmed
 )
 
 const (
@@ -287,11 +288,69 @@ func (e *env) caseStatus(id int64, want uint8) b.ReportsCase {
 	return c
 }
 
+// lab admits a lab with the minimum bond.
+func (e *env) lab() org {
+	e.t.Helper()
+	return e.org(lab, 0, 0, 10_000)
+}
+
+// mine adds empty blocks, so that a requested draw can be settled.
+func (e *env) mine(n int) {
+	for range n {
+		e.sim.Commit()
+	}
+}
+
+// draw settles a case's lab draw.
+func (e *env) draw(id *big.Int) {
+	e.t.Helper()
+	e.mine(2)
+	e.ok(e.Reports.DrawLab(e.gov, id))
+}
+
+// contest disputes a case and settles its lab draw.
+func (e *env) contest(by *bind.TransactOpts, id *big.Int) {
+	e.t.Helper()
+	e.ok(e.Reports.Contest(by, id))
+	e.draw(id)
+}
+
+// retire asks for units to be retired and settles the lab draw.
+func (e *env) retire(holder org, ids [][32]byte) uint32 {
+	e.t.Helper()
+	e.ok(e.SupplyChain.RequestRetirement(holder.worker, ids, hash1))
+	id, err := e.SupplyChain.RetirementCount(nil)
+	e.must(err)
+	if e.retirement(id, 0).Status == drawing {
+		e.mine(2)
+		e.ok(e.SupplyChain.DrawRetirementLab(e.gov, id))
+	}
+	return id
+}
+
+const (
+	drawing uint8 = iota + 1
+	assigned
+	confirmedRetirement
+	rejectedRetirement
+)
+
+// retirement reads a request and, unless want is 0, checks its status.
+func (e *env) retirement(id uint32, want uint8) b.SupplyChainRetirement {
+	e.t.Helper()
+	r, err := e.SupplyChain.GetRetirement(nil, id)
+	e.must(err)
+	if want != 0 && r.Status != want {
+		e.t.Fatalf("retirement status: got %d, want %d", r.Status, want)
+	}
+	return r
+}
+
 type chain struct{ m, d, p, doc, lab org }
 
 func (e *env) chain() chain {
 	return chain{
 		m: e.org(manufacturer, 0, 100_000, 60_000), d: e.org(distributor, 0, 100_000, 60_000),
-		p: e.org(pharmacy, retail, 1_000, 5_000), doc: e.org(prescriber, 0, 0, 0), lab: e.org(lab, 0, 0, 0),
+		p: e.org(pharmacy, retail, 1_000, 5_000), doc: e.org(prescriber, 0, 10_000, 2_500), lab: e.lab(),
 	}
 }

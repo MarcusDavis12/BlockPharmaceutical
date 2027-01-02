@@ -4,13 +4,15 @@ pragma solidity ^0.8.28;
 import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {BondVault} from "./BondVault.sol";
+import {LabDraw} from "./LabDraw.sol";
 import {MemberRegistry} from "./MemberRegistry.sol";
 import {SupplyChain} from "./SupplyChain.sol";
 
 /// @title Staked reports and independent rulings
 /// @notice A member stakes part of its bond on a claim. If the accused does not
 /// contest it in time, the claim holds. If it is contested, a lab drawn from the
-/// pool every member accepted decides. The loser pays.
+/// pool every member accepted decides. The loser pays, including the lab's fee,
+/// which is the same whatever the lab finds.
 contract Reports is Ownable2Step {
     enum Kind { Tampering, MissingUnit, AbnormalVolume }
     enum Status { None, Open, Contested, Upheld, Rejected, Voided }
@@ -21,13 +23,17 @@ contract Reports is Ownable2Step {
         uint8 labAttempts;
         uint32 reporter;
         uint32 accused;
-        uint32 lab;
+        uint32 lab; // 0 until drawn
+        uint32 lastLab; // missed its deadline
+        uint32 retirementLab; // confirmed the unit's retirement, so it cannot judge it
         uint32 atFault;
-        uint64 deadline; // to contest while Open; for the lab while Contested
+        uint64 deadline; // to contest while Open; for the lab once drawn
+        uint64 drawBlock; // its hash decides the lab; 0 when no draw is pending
         bytes32 unitId; // zero for AbnormalVolume
         bytes32 evidenceHash;
         bytes32 rulingHash;
         uint256 stake;
+        uint256 labFee;
         uint256 penalty; // actually taken
     }
 
@@ -37,6 +43,7 @@ contract Reports is Ownable2Step {
         uint256 unitPenaltyMultiplier; // penalty = lock on the unit * this
         uint256 volumePenaltyBps; // share of the whole bond for abnormal volume
         uint256 rewardBps; // reporter's fixed share of the penalty
+        uint256 labFee; // paid to the lab that rules; also what a missed deadline costs it
         uint64 responseWindow;
         uint64 rulingWindow;
     }
@@ -55,6 +62,7 @@ contract Reports is Ownable2Step {
     event ParamsSet(Params params);
     event Reported(uint256 indexed caseId, Kind kind, uint32 indexed reporter, uint32 indexed accused, bytes32 unitId, address worker, bytes32 evidenceHash, uint256 stake, uint64 respondBy);
     event Contested(uint256 indexed caseId, address by);
+    event DrawRequested(uint256 indexed caseId, uint64 drawBlock);
     event LabAssigned(uint256 indexed caseId, uint32 indexed lab, uint8 attempt, uint64 ruleBy);
     event Closed(uint256 indexed caseId, Status status, uint32 indexed atFault, uint256 penalty, bytes32 rulingHash);
 
@@ -67,6 +75,8 @@ contract Reports is Ownable2Step {
     error WindowOpen(uint64 deadline);
     error NotAccused();
     error NotAssignedLab();
+    error NoDrawPending();
+    error DrawPending(uint64 drawBlock);
     error EvidenceRequired();
     error CannotRenounce();
 
@@ -104,20 +114,21 @@ contract Reports is Ownable2Step {
     {
         if (kind == Kind.AbnormalVolume) revert InvalidParameter();
         uint32 reporter = _reporter();
-        uint32 custodian = supplyChain.freeze(unitId);
+        (uint32 custodian, uint32 retirementLab) = supplyChain.freeze(unitId);
         if (accused == 0) accused = custodian;
         if (!supplyChain.hasHandled(unitId, accused)) revert CannotAccuse(accused);
         caseId = _file(kind, reporter, accused, unitId, evidenceHash);
-        if (accused != custodian) _sendToLab(caseId);
+        _cases[caseId].retirementLab = retirementLab;
+        if (accused != custodian) _requestDraw(caseId);
     }
 
-    /// @notice Report a company for shipping or receiving abnormal volume.
+    /// @notice Report a company for shipping, receiving or prescribing abnormal volume.
     function reportVolume(uint32 accused, bytes32 evidenceHash) external returns (uint256 caseId) {
         uint32 reporter = _reporter();
         MemberRegistry.Role role = registry.roleOf(accused);
         if (
             role != MemberRegistry.Role.Manufacturer && role != MemberRegistry.Role.Distributor
-                && role != MemberRegistry.Role.Pharmacy
+                && role != MemberRegistry.Role.Pharmacy && role != MemberRegistry.Role.Prescriber
         ) revert CannotAccuse(accused);
         if (openVolumeCase[accused] != 0) revert CaseAlreadyOpen(openVolumeCase[accused]);
         caseId = _file(Kind.AbnormalVolume, reporter, accused, 0, evidenceHash);
@@ -131,7 +142,7 @@ contract Reports is Ownable2Step {
         _requireAccused(c);
         if (block.timestamp >= c.deadline) revert WindowClosed(c.deadline);
         emit Contested(caseId, msg.sender);
-        _sendToLab(caseId);
+        _requestDraw(caseId);
     }
 
     /// @notice The accused accepts the claim without waiting. Admin only: it costs bond.
@@ -151,6 +162,27 @@ contract Reports is Ownable2Step {
 
     // --- rulings ---
 
+    /// @notice Anyone can settle a pending draw. If its block is too old to read, a
+    /// new draw starts: either side can settle one in time, so neither can stall.
+    /// With no eligible lab the case waits; reassignLab tries again later.
+    function drawLab(uint256 caseId) external {
+        Case storage c = _inStatus(caseId, Status.Contested);
+        if (c.drawBlock == 0) revert NoDrawPending();
+        bytes32 hash = LabDraw.outcome(c.drawBlock);
+        if (hash == 0) {
+            c.drawBlock = LabDraw.request();
+            emit DrawRequested(caseId, c.drawBlock);
+            return;
+        }
+        ++c.labAttempts;
+        uint256 seed = uint256(keccak256(abi.encode(hash, caseId, c.labAttempts)));
+        c.lab = LabDraw.pick(registry, vault, seed, c.reporter, c.retirementLab, c.lastLab);
+        c.drawBlock = 0;
+        c.deadline = uint64(block.timestamp) + _params.rulingWindow;
+        if (c.lab != 0) vault.addHold(c.lab);
+        emit LabAssigned(caseId, c.lab, c.labAttempts, c.deadline);
+    }
+
     /// @param atFault who is responsible if the claim holds. A lab may find
     /// another handler of the unit at fault, including the reporter.
     function rule(uint256 caseId, bool upheld, uint32 atFault, bytes32 rulingHash) external {
@@ -163,18 +195,23 @@ contract Reports is Ownable2Step {
             bool allowed = c.unitId == 0 ? atFault == c.accused : supplyChain.hasHandled(c.unitId, atFault);
             if (!allowed) revert CannotAccuse(atFault);
             _uphold(caseId, atFault, rulingHash);
+            // The unit was not properly retired after all.
+            if (c.retirementLab != 0) vault.slash(c.retirementLab, _params.minPenalty, 0, 0, 0, 0);
         } else {
             _reject(caseId, rulingHash);
         }
     }
 
-    /// @notice Anyone can move a case on when the lab misses its deadline. After
-    /// the last attempt the case is void and the stake is returned.
+    /// @notice Anyone can move a case on when the lab misses its deadline, which costs
+    /// the lab its fee. After the last attempt the case is void and the stake is returned.
     function reassignLab(uint256 caseId) external {
         Case storage c = _inStatus(caseId, Status.Contested);
+        if (c.drawBlock != 0) revert DrawPending(c.drawBlock);
         if (block.timestamp < c.deadline) revert WindowOpen(c.deadline);
+        if (c.lab != 0) vault.slash(c.lab, c.labFee, 0, 0, 0, 0);
         if (c.labAttempts < MAX_LAB_ATTEMPTS) {
-            _sendToLab(caseId);
+            if (c.lab != 0) vault.removeHold(c.lab);
+            _requestDraw(caseId);
             return;
         }
         _close(caseId, Status.Voided, 0, 0);
@@ -198,8 +235,8 @@ contract Reports is Ownable2Step {
     function _setParams(Params memory p) private {
         if (
             p.stake == 0 || p.minPenalty == 0 || p.unitPenaltyMultiplier == 0 || p.volumePenaltyBps == 0
-                || p.volumePenaltyBps > 10_000 || p.rewardBps == 0 || p.rewardBps > 5_000 || p.responseWindow == 0
-                || p.rulingWindow == 0
+                || p.volumePenaltyBps > 10_000 || p.rewardBps == 0 || p.rewardBps > 5_000 || p.labFee == 0
+                || p.labFee > p.stake || p.labFee > p.minPenalty / 2 || p.responseWindow == 0 || p.rulingWindow == 0
         ) revert InvalidParameter();
         _params = p;
         emit ParamsSet(p);
@@ -228,19 +265,18 @@ contract Reports is Ownable2Step {
         c.unitId = unitId;
         c.evidenceHash = evidenceHash;
         c.stake = stake;
+        c.labFee = _params.labFee;
         c.deadline = uint64(block.timestamp) + _params.responseWindow;
         emit Reported(caseId, kind, reporter, accused, unitId, msg.sender, evidenceHash, stake, c.deadline);
     }
 
-    /// @dev With no active lab the case waits; reassignLab tries again later.
-    function _sendToLab(uint256 caseId) private {
+    function _requestDraw(uint256 caseId) private {
         Case storage c = _cases[caseId];
         c.status = Status.Contested;
-        ++c.labAttempts;
-        uint256 seed = uint256(keccak256(abi.encode(blockhash(block.number - 1), caseId, c.labAttempts)));
-        c.lab = registry.pickLab(seed, c.lab);
-        c.deadline = uint64(block.timestamp) + _params.rulingWindow;
-        emit LabAssigned(caseId, c.lab, c.labAttempts, c.deadline);
+        c.lastLab = c.lab;
+        c.lab = 0;
+        c.drawBlock = LabDraw.request();
+        emit DrawRequested(caseId, c.drawBlock);
     }
 
     function _uphold(uint256 caseId, uint32 atFault, bytes32 rulingHash) private {
@@ -259,7 +295,7 @@ contract Reports is Ownable2Step {
         // A reporter found at fault earns nothing and loses its stake as well.
         bool selfInflicted = atFault == c.reporter;
         if (selfInflicted) penalty += c.stake;
-        c.penalty = vault.slash(atFault, penalty, selfInflicted ? 0 : c.reporter, p.rewardBps);
+        c.penalty = vault.slash(atFault, penalty, selfInflicted ? 0 : c.reporter, p.rewardBps, c.lab, c.labFee);
         emit Closed(caseId, Status.Upheld, atFault, c.penalty, rulingHash);
     }
 
@@ -267,7 +303,7 @@ contract Reports is Ownable2Step {
         Case storage c = _cases[caseId];
         _close(caseId, Status.Rejected, 0, rulingHash);
         vault.unlock(c.reporter, c.stake);
-        c.penalty = vault.slash(c.reporter, c.stake, 0, 0);
+        c.penalty = vault.slash(c.reporter, c.stake, 0, 0, c.lab, c.labFee);
         if (c.unitId != 0) supplyChain.unfreeze(c.unitId);
         emit Closed(caseId, Status.Rejected, 0, c.penalty, rulingHash);
     }
@@ -278,6 +314,7 @@ contract Reports is Ownable2Step {
         c.atFault = atFault;
         c.rulingHash = rulingHash;
         vault.removeHold(c.accused);
+        if (c.lab != 0) vault.removeHold(c.lab);
         if (c.unitId == 0) openVolumeCase[c.accused] = 0;
     }
 

@@ -13,6 +13,7 @@ import {MemberRegistry} from "./MemberRegistry.sol";
 ///   expected level = level * facility multiplier (e.g. hospice, cancer center)
 /// Only doses dispensed against a signed order raise the level, and the ceiling
 /// means a pharmacy cannot grow without limit unless governance approves more.
+/// Doses a prescriber orders above its own approved volume do not count.
 contract VolumePolicy is Ownable2Step {
     uint256 private constant BPS = 10_000;
     uint256 public constant HEADROOM_BPS = 1_500;
@@ -28,7 +29,12 @@ contract VolumePolicy is Ownable2Step {
         uint64 level;
         uint64 received; // this period
         uint64 receivedPrev; // last period
-        uint64 dispensed; // this period
+        uint64 dispensed; // this period, on orders within the prescriber's approved volume
+    }
+
+    struct Prescribed {
+        uint64 period;
+        uint64 doses;
     }
 
     MemberRegistry public immutable registry;
@@ -37,6 +43,7 @@ contract VolumePolicy is Ownable2Step {
 
     mapping(MemberRegistry.Facility => uint256) public facilityMultiplierBps;
     mapping(uint32 => Volume) private _volumes;
+    mapping(uint32 => Prescribed) private _prescribed;
 
     event SupplyChainSet(address supplyChain);
     event FacilityMultiplierSet(MemberRegistry.Facility indexed facility, uint256 bps);
@@ -82,20 +89,41 @@ contract VolumePolicy is Ownable2Step {
     /// @return excess how many of these doses are above the expected level
     /// @return usage doses received over the sliding period, including these
     /// @return expected the pharmacy's expected level
+    /// @return period the period the doses count in, needed to undo them on return
     function recordReceipt(uint32 pharmacyId, uint32 doses)
         external
         onlySupplyChain
-        returns (uint256 excess, uint256 usage, uint256 expected)
+        returns (uint256 excess, uint256 usage, uint256 expected, uint64 period)
     {
         Volume storage v = _roll(pharmacyId);
         v.received += doses;
         usage = _usage(v);
         expected = _expected(pharmacyId, v.level);
         excess = usage > expected ? Math.min(usage - expected, doses) : 0;
+        period = v.period;
     }
 
-    function recordDispense(uint32 pharmacyId, uint32 doses) external onlySupplyChain {
-        _roll(pharmacyId).dispensed += doses;
+    /// @notice Take back doses the pharmacy received in `period` and has returned.
+    /// Receipts older than the last period no longer count, so nothing changes.
+    function recordReturn(uint32 pharmacyId, uint32 doses, uint64 period) external onlySupplyChain {
+        Volume storage v = _roll(pharmacyId);
+        if (period == v.period) v.received -= doses;
+        else if (period + 1 == v.period) v.receivedPrev -= doses;
+    }
+
+    /// @notice Only doses within the prescriber's approved volume raise the level.
+    function recordDispense(uint32 pharmacyId, uint32 prescriberOrg, uint32 doses) external onlySupplyChain {
+        (uint64 before, uint64 approved) = prescriberStatus(prescriberOrg);
+        _prescribed[prescriberOrg] = Prescribed(uint64(block.timestamp) / periodLength, before + doses);
+        uint256 room = approved > before ? approved - before : 0;
+        _roll(pharmacyId).dispensed += uint64(Math.min(doses, room));
+    }
+
+    /// @notice Doses dispensed on a prescriber's orders this period, and its approved volume.
+    function prescriberStatus(uint32 prescriberOrg) public view returns (uint64 prescribed, uint64 approved) {
+        Prescribed storage p = _prescribed[prescriberOrg];
+        prescribed = p.period == uint64(block.timestamp) / periodLength ? p.doses : 0;
+        approved = registry.monthlyDosesOf(prescriberOrg);
     }
 
     /// @notice Current standing of a pharmacy.

@@ -34,10 +34,10 @@ Solid arrows show product moving. Dotted arrows show bonds unlocking once a unit
 
 ### How it works
 
-1. **Post a bond to join.** Manufacturers, distributors and pharmacies, including hospital pharmacies, lock up a crypto bond before they can ship or receive. It is held in a dollar-pegged token so its value stays steady, and it scales with volume so small pharmacies aren't priced out.
+1. **Post a bond to join.** Manufacturers, distributors and pharmacies, including hospital pharmacies, lock up a crypto bond before they can ship or receive. It is held in a dollar-pegged token so its value stays steady, and it scales with volume so small pharmacies aren't priced out. Prescribers and labs post one too.
 2. **Sign for every handoff.** Each worker has a blockchain ID that signs packages out and in. By default, a problem found later falls on the last company that signed for the package, so it pays to check before signing.
 3. **Make excess volume expensive.** Everyone who handled a unit keeps part of their bond locked until a pharmacy dispenses it against a verified prescription or a hospital medication order. Shipping above a pharmacy's expected level locks up more per unit, with exceptions for places like hospices and cancer centers.
-4. **Pay for accurate reports.** Any member can stake money to report tampering, missing units or abnormal volume. If the claim holds, the party at fault loses bond: the reporter gets a fixed share, and the rest funds addiction treatment. A false claim costs the reporter the stake.
+4. **Pay for accurate reports.** Any member can stake money to report tampering, missing units or abnormal volume. If the claim holds, the party at fault loses bond: the reporter gets a fixed share, a lab that ruled gets its fee, and the rest funds addiction treatment. A false claim costs the reporter the stake.
 5. **Send disputes to an independent lab or inspector.** The chain can prove who signed for a bottle, but it can't see what's inside. Contested claims go to an outside lab or inspector that every member accepts when it joins.
 6. **Keep personal data off the chain.** The chain stores IDs, roles and signatures. Names, licenses and patient records stay in private systems, because blockchain records can't be deleted.
 
@@ -101,10 +101,11 @@ as gov deploy --dev-token --config demo/rules.json --terms demo/terms.md
 echo '{"name":"Example Company","licence":"X-1"}' > demo/record.json
 as gov org admit --role manufacturer --admin $(addr maker) --monthly-doses 100000 --record demo/record.json
 as gov org admit --role pharmacy --facility retail --admin $(addr pharm) --monthly-doses 1000 --record demo/record.json
-as gov org admit --role prescriber --admin $(addr doc) --record demo/record.json
+as gov org admit --role prescriber --admin $(addr doc) --monthly-doses 1000 --record demo/record.json
 for k in maker pharm doc; do as gov fund gas $(addr $k); done
 as gov fund mint-dev-usd $(addr maker) 60000
 as gov fund mint-dev-usd $(addr pharm) 5000
+as gov fund mint-dev-usd $(addr doc) 2500
 ```
 
 **6. Join, register a worker and post bonds.** To keep this short, each company's admin is also its worker.
@@ -116,6 +117,7 @@ join pharm 2
 join doc 3
 as maker bond deposit 1 60000
 as pharm bond deposit 2 5000
+as doc bond deposit 3 2500
 ```
 
 **7. Move a bottle and dispense it.**
@@ -165,12 +167,13 @@ Add `--help` to any command for its arguments and flags.
 |---|---|---|
 | `key` | Everyone | Create a signing key or show its address |
 | `config`, `deploy` | Deployer | Print the default rules; deploy the contracts |
-| `gov` | Governance | Accept ownership, change rates, terms, treatment fund and facility exceptions |
+| `gov` | Governance | Accept ownership, change rates, terms, treatment fund and facility exceptions; assign a lab when a retirement draw lapses |
 | `fund` | Operator | Send gas; mint the development token |
 | `org` | Governance, company admins | Admit, join, show, suspend and resume companies; change volume or admin |
 | `worker` | Company admins, workers | Invite, accept and remove the people who sign |
 | `bond` | Company admins | Deposit and withdraw bond; send penalties to the treatment fund |
-| `unit` | Workers | Commission, sign out, sign in, dispense and retire units; show their history |
+| `unit` | Workers | Commission, sign out, sign in and dispense units; show their history |
+| `retirement` | Workers, labs | Request, rule on and finalize the retirement of expired, recalled or destroyed units |
 | `rx` | Prescribers, pharmacies | Issue, verify and revoke signed orders |
 | `report` | Any member's worker, accused companies, labs | File, contest, concede, rule on and close claims |
 
@@ -181,23 +184,26 @@ bpharm report unit UNIT_ID --kind tampering --evidence photo.jpg
 bpharm report show 1
 ```
 
-The accused company can run `report contest 1`, which sends the case to a lab. If it does nothing, anyone can run `report close 1` after the response window, and the claim is upheld.
+The accused company can run `report contest 1`, which draws a lab and sends it the case. The draw takes a second transaction a couple of blocks later. The CLI sends it for you; if it is interrupted, anyone can run `report draw 1`. If it does nothing, anyone can run `report close 1` after the response window, and the claim is upheld.
 
 ### Default rules
 
-`bpharm config` prints these as JSON. Edit the file and pass it to `deploy --config`; any value you leave out keeps its default. Governance can later change the bond, lock, penalty and claim-window values with `gov apply-rates`. The 30-day period and the withdrawal delay are fixed at deployment.
+`bpharm config` prints these as JSON. Edit the file and pass it to `deploy --config`; any value you leave out keeps its default. Governance can later change the bond, lock, penalty, fee and claim-window values with `gov apply-rates`. The 30-day period and the withdrawal delay are fixed at deployment.
 
 | Rule | Default |
 |---|---|
-| Minimum bond | The larger of $0.10 per approved monthly dose and a floor: $50,000 manufacturer, $25,000 distributor, $1,000 pharmacy |
+| Minimum bond | The larger of $0.10 per approved monthly dose and a floor: $50,000 manufacturer, $25,000 distributor, $1,000 pharmacy, $2,500 prescriber. Labs: $10,000 |
 | Bond locked per dose handled | $0.02 |
 | Extra lock per excess dose | $0.02 × 5 × (doses received ÷ expected level) |
 | Stake to file a report | $250 |
 | Penalty for an upheld unit claim | 10 × the bond locked on that unit, at least $1,000 |
 | Penalty for an upheld volume claim | 10% of the company's bond, at least $1,000 |
 | Reporter's share of a penalty | 30%; the rest goes to the treatment fund |
+| Lab fee | $150 per case or retirement request, whatever the lab finds. A missed deadline costs the lab the same |
+| Penalty for a lab whose retirement finding is overturned | $1,000 |
 | Time to contest a claim | 3 days |
 | Time for a lab to rule | 14 days |
+| Time to challenge a confirmed retirement | 14 days; cannot exceed the withdrawal delay |
 | Withdrawal delay | 14 days |
 
 These are engineering defaults, not the result of economic modelling.
@@ -227,12 +233,13 @@ If you build on it:
 
 | Contract | Role |
 |---|---|
-| `MemberRegistry` | Companies, their admins and workers, accepted terms, lab pool |
-| `BondVault` | Bonds, locks, withdrawals, penalties, treatment fund |
-| `VolumePolicy` | Each pharmacy's expected level |
+| `MemberRegistry` | Companies, their admins and workers, accepted terms, list of labs |
+| `BondVault` | Bonds, locks, withdrawals, penalties, lab fees, treatment fund |
+| `VolumePolicy` | Each pharmacy's expected level; each prescriber's volume |
 | `Prescriptions` | Checks orders that prescribers sign off the chain (EIP-712) |
 | `SupplyChain` | Units, handoffs, dispensing, retirement |
 | `Reports` | Claims, stakes, lab rulings |
+| `LabDraw` | Library that draws a random lab, used by `SupplyChain` and `Reports` |
 
 The native token, PHARM, pays gas and secures the validators. Bonds use a separate dollar-pegged ERC-20 token. The default EVM chain ID is 7235711, and only addresses allowed in the chain's settings can deploy contracts.
 
@@ -241,15 +248,19 @@ The native token, PHARM, pays gas and secures the validators. Bonds use a separa
 - **Admission.** Governance checks a company's licence off the chain and records only a salted hash of it.
 - **Two signatures per handoff.** The sender signs out and the receiver signs in. The sender stays liable until the receiver signs.
 - **Expected level.** It starts at the volume approved on admission and is updated every 30 days. The target is the doses dispensed in the last period plus 15%, moving at most 10% per period and staying within 50–150% of the approved volume. The result is multiplied by 1.5 for hospitals and by 3 for hospices and cancer centers.
-- **Excess volume.** It is measured when the pharmacy signs in. The sender and the pharmacy both lock the extra bond, and the sender sets the most it will accept with `--max-surcharge`.
+- **Excess volume.** It is measured when the pharmacy signs in. The sender and the pharmacy both lock the extra bond, and the sender sets the most it will accept with `--max-surcharge`. Doses a pharmacy returns stop counting once the distributor signs for them.
+- **Prescribers.** Each has an approved monthly volume. Doses above it can still be dispensed, but they don't raise the pharmacy's expected level. Orders are refused when the prescriber's bond is below half its minimum, so that one penalty doesn't cut patients off.
+- **Lab draws.** The hash of a later block picks the lab, so the company asking can't know the result. Only active labs with a full bond can be drawn, never the one that filed the report. A missed deadline can take a lab below its minimum bond, and it is then left out until it tops up.
 - **Lost stakes go to the treatment fund**, not to the accused, so nobody profits from provoking a false claim.
 - **Silent labs.** If three labs in a row miss the deadline, the case is void and the stake is returned.
-- **Expired, recalled or destroyed units.** The holder asks to retire the unit and a lab confirms, which releases the bonds.
+- **Expired, recalled or destroyed units.** The holder asks for up to 100 units to be retired and a drawn lab inspects them. Units keep the same lab if the holder asks again, unless that lab misses its deadline or can no longer serve. If nobody settles the draw within 256 blocks, governance picks the lab, so waiting doesn't get a new draw.
+- **Challenging a retirement.** Bonds stay locked for 14 days after a lab confirms, and the units can still be reported. If a second lab upholds the claim, the first lab is penalised too.
 - **Patients first.** A pharmacy that falls below its minimum bond cannot receive stock but can still dispense what it holds. A suspended pharmacy cannot.
 
 ### Known limitations
 
-- Lab selection uses the previous block's hash, which a block proposer may be able to influence.
+- A block proposer may be able to influence a lab draw, and so can labs that join or leave the pool just before it is settled.
+- A lab's ruling on a claim cannot be appealed. Governance can suspend a lab.
 - Governance is trusted to admit, suspend and set volumes fairly.
 - Bond contracts depend on the dollar-pegged token keeping its value.
 

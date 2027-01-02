@@ -30,7 +30,7 @@ var customErrors = func() map[[4]byte]abi.Error {
 	out := map[[4]byte]abi.Error{}
 	for _, m := range []*bind.MetaData{
 		b.MemberRegistryMetaData, b.BondVaultMetaData, b.VolumePolicyMetaData, b.PrescriptionsMetaData,
-		b.SupplyChainMetaData, b.ReportsMetaData, b.DevUSDMetaData,
+		b.SupplyChainMetaData, b.ReportsMetaData, b.LabDrawMetaData, b.DevUSDMetaData,
 	} {
 		parsed, err := m.GetAbi()
 		if err != nil {

@@ -6,6 +6,7 @@ import (
 
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/ethereum/go-ethereum/common"
+	ethparams "github.com/ethereum/go-ethereum/params"
 
 	"cosmossdk.io/log/v2"
 
@@ -37,6 +38,11 @@ func TestDefaultGenesis(t *testing.T) {
 		var evm evmtypes.GenesisState
 		a.AppCodec().MustUnmarshalJSON(gs[evmtypes.ModuleName], &evm)
 		return evm.Params
+	}
+	var evm evmtypes.GenesisState
+	a.AppCodec().MustUnmarshalJSON(gs[evmtypes.ModuleName], &evm)
+	if len(evm.Preinstalls) != 1 || common.HexToAddress(evm.Preinstalls[0].Address) != ethparams.HistoryStorageAddress {
+		t.Error("past block hashes are not stored, so lab draws would be predictable")
 	}
 	p := read()
 	if len(p.ActiveStaticPrecompiles) != 0 {

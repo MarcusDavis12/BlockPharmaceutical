@@ -51,6 +51,17 @@ func reportCmd(s *session) *cobra.Command {
 	}
 	const evidenceHelp = "private evidence file; only a salted hash goes on the chain"
 
+	// settle waits for a pending lab draw to become readable and settles it.
+	settle := func(cmd *cobra.Command, id *big.Int) error {
+		pending := func(c *client.Contracts) (uint64, error) {
+			cs, err := c.Reports.GetCase(&bind.CallOpts{Context: cmd.Context()}, id)
+			return cs.DrawBlock, err
+		}
+		return s.settleDraw(cmd, pending, func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
+			return c.Reports.DrawLab(o, id)
+		}, "report draw "+id.String())
+	}
+
 	var kind, unitEvidence string
 	var accused uint32
 	unit := &cobra.Command{
@@ -78,7 +89,15 @@ func reportCmd(s *session) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printCase(cmd, c, r)
+			if err := printCase(cmd, c, r); err != nil {
+				return err
+			}
+			for _, l := range r.Logs {
+				if ev, err := c.Reports.ParseDrawRequested(*l); err == nil {
+					return settle(cmd, ev.CaseId)
+				}
+			}
+			return nil
 		},
 	}
 	unit.Flags().StringVar(&kind, "kind", "tampering", "tampering or missing")
@@ -88,7 +107,7 @@ func reportCmd(s *session) *cobra.Command {
 
 	var volumeEvidence string
 	volume := &cobra.Command{
-		Use: "volume ORG", Short: "Stake a claim that a company moves abnormal volume", Args: cobra.ExactArgs(1),
+		Use: "volume ORG", Short: "Stake a claim that a company moves or prescribes abnormal volume", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := parseOrg(args[0])
 			if err != nil {
@@ -116,18 +135,36 @@ func reportCmd(s *session) *cobra.Command {
 			return func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) { return f(c, o, id) }, err
 		})
 	}
-	contest := simple("contest", "Contest a claim and send it to a lab (the accused)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
-		return c.Reports.Contest(o, id)
+	// Some steps start a lab draw, which a second transaction settles.
+	thenDraw := func(cmd *cobra.Command) *cobra.Command {
+		first := cmd.RunE
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if err := first(cmd, args); err != nil {
+				return err
+			}
+			id, err := parseCase(args[0])
+			if err != nil {
+				return err
+			}
+			return settle(cmd, id)
+		}
+		return cmd
+	}
+	draw := simple("draw", "Settle a pending lab draw, if the command that started it was interrupted (anyone)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
+		return c.Reports.DrawLab(o, id)
 	})
+	contest := thenDraw(simple("contest", "Contest a claim and send it to a lab (the accused)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
+		return c.Reports.Contest(o, id)
+	}))
 	concede := simple("concede", "Accept a claim (admin of the accused)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
 		return c.Reports.Concede(o, id)
 	})
 	closeCase := simple("close", "Close a claim nobody contested in time (anyone)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
 		return c.Reports.CloseUncontested(o, id)
 	})
-	reassign := simple("reassign", "Move a case on when its lab missed the deadline (anyone)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
+	reassign := thenDraw(simple("reassign", "Move a case on when its lab missed the deadline (anyone)", func(c *client.Contracts, o *bind.TransactOpts, id *big.Int) (*types.Transaction, error) {
 		return c.Reports.ReassignLab(o, id)
-	})
+	}))
 
 	var upheld, rejected bool
 	var atFault uint32
@@ -187,6 +224,10 @@ func reportCmd(s *session) *cobra.Command {
 			fmt.Fprintf(w, "stake: %s\n", client.FormatAmount(cs.Stake, c.TokenDecimals))
 			switch cs.Status {
 			case 1, 2:
+				if cs.DrawBlock != 0 {
+					fmt.Fprintf(w, "lab: waiting for the draw (block %d)\n", cs.DrawBlock)
+					return nil
+				}
 				if cs.Status == 2 {
 					fmt.Fprintf(w, "lab: %d (attempt %d)\n", cs.Lab, cs.LabAttempts)
 				}
@@ -199,5 +240,5 @@ func reportCmd(s *session) *cobra.Command {
 			return nil
 		},
 	}
-	return group("report", "Reports, stakes and rulings", unit, volume, contest, concede, closeCase, rule, reassign, show)
+	return group("report", "Reports, stakes and rulings", unit, volume, contest, draw, concede, closeCase, rule, reassign, show)
 }

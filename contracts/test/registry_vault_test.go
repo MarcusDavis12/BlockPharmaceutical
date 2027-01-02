@@ -107,7 +107,7 @@ func TestWithdrawal(t *testing.T) {
 
 	// An open claim blocks payout even after the delay.
 	e.ok(e.Reports.ReportVolume(c.d.worker, c.m.id, hash1))
-	e.ok(e.Reports.Contest(c.m.worker, big.NewInt(1)))
+	e.contest(c.m.worker, one)
 	e.warp(15 * 24 * time.Hour)
 	tx, err = e.Vault.Withdraw(c.m.admin, c.m.id, c.m.admin.From)
 	e.refuse("ClaimsOpen", tx, err)
@@ -125,7 +125,7 @@ func TestVaultModulesAreFixed(t *testing.T) {
 	c := e.chain()
 	tx, err := e.Vault.SetModules(e.gov, e.gov.From, e.gov.From)
 	e.refuse("ModulesAlreadySet", tx, err)
-	tx, err = e.Vault.Slash(e.gov, c.m.id, usd(1), 0, big.NewInt(0))
+	tx, err = e.Vault.Slash(e.gov, c.m.id, usd(1), 0, big.NewInt(0), 0, usd(0))
 	e.refuse("NotModule", tx, err)
 	tx, err = e.Vault.Unlock(c.m.admin, c.m.id, usd(1))
 	e.refuse("NotModule", tx, err)
@@ -153,34 +153,5 @@ func TestDeployHandsOverToGovernance(t *testing.T) {
 		if owner != gov.From {
 			t.Fatalf("%s not handed over", addr)
 		}
-	}
-}
-
-func TestPickLab(t *testing.T) {
-	e := newEnv(t)
-	pick := func(seed int64, except uint32) uint32 {
-		t.Helper()
-		id, err := e.Registry.PickLab(nil, big.NewInt(seed), except)
-		e.must(err)
-		return id
-	}
-	if pick(1, 0) != 0 {
-		t.Fatal("picked a lab when there is none")
-	}
-	l1, l2, l3 := e.org(lab, 0, 0, 0), e.org(lab, 0, 0, 0), e.org(lab, 0, 0, 0)
-	e.ok(e.Registry.SetSuspended(e.gov, l1.id, true))
-	seen := map[uint32]int{}
-	for seed := range int64(10) {
-		seen[pick(seed, 0)]++
-	}
-	if seen[l1.id] != 0 || seen[l2.id] != 5 || seen[l3.id] != 5 {
-		t.Fatalf("uneven or suspended pick: %v", seen)
-	}
-	if pick(0, l2.id) != l3.id || pick(1, l2.id) != l3.id {
-		t.Fatal("previous lab picked again")
-	}
-	e.ok(e.Registry.SetSuspended(e.gov, l3.id, true))
-	if pick(0, l2.id) != l2.id {
-		t.Fatal("sole lab not reused")
 	}
 }

@@ -122,35 +122,6 @@ func unitCmd(s *session) *cobra.Command {
 	dispense.Flags().Uint32Var(&dispenseDoses, "doses", 0, "doses to dispense (default: the whole order)")
 	_ = dispense.MarkFlagRequired("order")
 
-	sealed := func(use, short string, f func(c *client.Contracts, o *bind.TransactOpts, id, hash common.Hash) (*types.Transaction, error)) *cobra.Command {
-		var evidence string
-		cmd := s.txCmd(use+" UNIT", short, 1, func(args []string) (sendFunc, error) {
-			id, err := parseHash(args[0])
-			if err != nil {
-				return nil, err
-			}
-			file, err := client.SealFile(evidence)
-			return func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
-				return f(c, o, id, file.Commitment)
-			}, err
-		})
-		cmd.Flags().StringVar(&evidence, "evidence", "", "private file explaining why; only a salted hash goes on the chain")
-		_ = cmd.MarkFlagRequired("evidence")
-		return cmd
-	}
-	requestRetire := sealed("request-retirement", "Ask an inspector to retire an expired, recalled or destroyed unit", func(c *client.Contracts, o *bind.TransactOpts, id, h common.Hash) (*types.Transaction, error) {
-		return c.SupplyChain.RequestRetirement(o, id, h)
-	})
-	confirmRetire := sealed("confirm-retirement", "Confirm a unit is out of use (lab worker)", func(c *client.Contracts, o *bind.TransactOpts, id, h common.Hash) (*types.Transaction, error) {
-		return c.SupplyChain.ConfirmRetirement(o, id, h)
-	})
-	cancelRetire := s.txCmd("cancel-retirement UNIT", "Withdraw a retirement request", 1, func(args []string) (sendFunc, error) {
-		id, err := parseHash(args[0])
-		return func(c *client.Contracts, o *bind.TransactOpts) (*types.Transaction, error) {
-			return c.SupplyChain.CancelRetirement(o, id)
-		}, err
-	})
-
 	show := &cobra.Command{
 		Use: "show UNIT", Short: "Show a unit, who handled it and what they have locked", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -193,7 +164,7 @@ func unitCmd(s *session) *cobra.Command {
 			return s.printHistory(cmd, id)
 		},
 	}
-	return group("unit", "Units and signed handoffs", commission, ship, receive, end, dispense, requestRetire, cancelRetire, confirmRetire, show, history)
+	return group("unit", "Units and signed handoffs", commission, ship, receive, end, dispense, show, history)
 }
 
 func (s *session) printHistory(cmd *cobra.Command, unit common.Hash) error {

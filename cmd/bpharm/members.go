@@ -60,7 +60,7 @@ as RECORD.sealed.json. Keep both: they prove later what was checked.`,
 	f.StringVar(&role, "role", "", "manufacturer, distributor, pharmacy, prescriber or lab")
 	f.StringVar(&facility, "facility", "", "pharmacies only: retail, hospital, hospice or cancer-center")
 	f.StringVar(&admin, "admin", "", "address that manages the company")
-	f.Uint64Var(&doses, "monthly-doses", 0, "approved volume (manufacturer, distributor, pharmacy)")
+	f.Uint64Var(&doses, "monthly-doses", 0, "approved volume (every role except lab)")
 	f.StringVar(&record, "record", "", "private JSON file with the company's name and licences")
 	for _, name := range []string{"role", "admin", "record"} {
 		_ = admit.MarkFlagRequired(name)
@@ -140,6 +140,13 @@ as RECORD.sealed.json. Keep both: they prove later what was checked.`,
 			if err := printBond(cmd, c, id); err != nil {
 				return err
 			}
+			if roles.of(o.Role) == "prescriber" {
+				p, err := c.Policy.PrescriberStatus(call, id)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(w, "dispensed on its orders this period: %d\n", p.Prescribed)
+			}
 			if o.Facility == 0 {
 				return nil
 			}
@@ -147,7 +154,7 @@ as RECORD.sealed.json. Keep both: they prove later what was checked.`,
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(w, "facility: %s\nexpected level: %s\nreceived in the current window: %s\ndispensed this period: %d\n",
+			fmt.Fprintf(w, "facility: %s\nexpected level: %s\nreceived in the current window: %s\ndispensed this period, within prescribers' approved volumes: %d\n",
 				facilities.of(o.Facility), v.Expected, v.Usage, v.Dispensed)
 			return nil
 		},
@@ -206,7 +213,7 @@ func printBond(cmd *cobra.Command, c *client.Contracts, id uint32) error {
 		fmt.Fprintf(w, "withdrawing: %s (from %s)\n", usd(a.Withdrawing), time.Unix(int64(a.WithdrawableAt), 0).UTC().Format(time.RFC3339))
 	}
 	if a.Holds > 0 {
-		fmt.Fprintf(w, "open claims against it: %d\n", a.Holds)
+		fmt.Fprintf(w, "open claims or assigned cases: %d\n", a.Holds)
 	}
 	return nil
 }

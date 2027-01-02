@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {BondVault} from "./BondVault.sol";
 import {MemberRegistry} from "./MemberRegistry.sol";
 
 /// @title Link between prescribers and pharmacies
@@ -29,6 +30,7 @@ contract Prescriptions is EIP712 {
     uint64 public constant MAX_VALIDITY = 180 days;
 
     MemberRegistry public immutable registry;
+    BondVault public immutable vault;
     address private immutable _deployer;
     address public supplyChain;
 
@@ -44,6 +46,7 @@ contract Prescriptions is EIP712 {
     error NotDeployer();
     error BadSignature();
     error NotAPrescriber(address signer);
+    error PrescriberNotBonded(uint32 orgId);
     error WrongPharmacy(uint32 expected);
     error WrongProduct(bytes32 expected);
     error NotValidNow(uint64 validFrom, uint64 expiresAt);
@@ -52,8 +55,9 @@ contract Prescriptions is EIP712 {
     error IsRevoked();
     error ExceedsOrder(uint32 remaining);
 
-    constructor(MemberRegistry registry_) EIP712("BlockPharmaceutical Orders", "1") {
+    constructor(MemberRegistry registry_, BondVault vault_) EIP712("BlockPharmaceutical Orders", "1") {
         registry = registry_;
+        vault = vault_;
         _deployer = msg.sender;
     }
 
@@ -84,6 +88,7 @@ contract Prescriptions is EIP712 {
         if (!w.active || !registry.isActive(w.orgId) || registry.roleOf(w.orgId) != MemberRegistry.Role.Prescriber) {
             revert NotAPrescriber(signer);
         }
+        if (!vault.canPrescribe(w.orgId)) revert PrescriberNotBonded(w.orgId);
         if (revoked[id]) revert IsRevoked();
         if (block.timestamp < o.validFrom || block.timestamp >= o.expiresAt) {
             revert NotValidNow(o.validFrom, o.expiresAt);
@@ -97,7 +102,7 @@ contract Prescriptions is EIP712 {
 
     function consume(Order calldata o, bytes calldata signature, uint32 pharmacyId, bytes32 productId, uint32 doses)
         external
-        returns (bytes32 id)
+        returns (bytes32 id, uint32 prescriberOrg)
     {
         if (msg.sender != supplyChain) revert NotSupplyChain();
         uint32 remaining;
@@ -107,6 +112,7 @@ contract Prescriptions is EIP712 {
         if (doses > remaining) revert ExceedsOrder(remaining);
         uint32 total = dispensedOf[id] + doses;
         dispensedOf[id] = total;
+        prescriberOrg = registry.getWorker(o.prescriber).orgId;
         emit OrderFilled(id, pharmacyId, doses, total);
     }
 

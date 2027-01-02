@@ -34,6 +34,8 @@ type Config struct {
 	ManufacturerFloor  string `json:"manufacturerFloor"`
 	DistributorFloor   string `json:"distributorFloor"`
 	PharmacyFloor      string `json:"pharmacyFloor"`
+	PrescriberFloor    string `json:"prescriberFloor"`
+	LabFloor           string `json:"labFloor"`
 	BondPerMonthlyDose string `json:"bondPerMonthlyDose"`
 	LockPerDose        string `json:"lockPerDose"`
 	ExcessMultiplier   int64  `json:"excessMultiplier"`
@@ -43,11 +45,13 @@ type Config struct {
 	UnitPenaltyMultiplier int64  `json:"unitPenaltyMultiplier"`
 	VolumePenaltyBps      int64  `json:"volumePenaltyBps"`
 	RewardBps             int64  `json:"rewardBps"`
+	LabFee                string `json:"labFee"` // per case or retirement request
 
 	PeriodSeconds          uint64 `json:"periodSeconds"`
 	WithdrawalDelaySeconds uint64 `json:"withdrawalDelaySeconds"`
 	ResponseWindowSeconds  uint64 `json:"responseWindowSeconds"`
 	RulingWindowSeconds    uint64 `json:"rulingWindowSeconds"`
+	ChallengeWindowSeconds uint64 `json:"challengeWindowSeconds"` // after a retirement; at most the withdrawal delay
 }
 
 // DefaultConfig returns starting values. They are engineering defaults, not the
@@ -56,18 +60,21 @@ func DefaultConfig() Config {
 	const day = 24 * 60 * 60
 	return Config{
 		ManufacturerFloor: "50000", DistributorFloor: "25000", PharmacyFloor: "1000",
+		PrescriberFloor: "2500", LabFloor: "10000",
 		BondPerMonthlyDose: "0.10", LockPerDose: "0.02", ExcessMultiplier: 5,
 		ReportStake: "250", MinPenalty: "1000", UnitPenaltyMultiplier: 10,
-		VolumePenaltyBps: 1000, RewardBps: 3000,
+		VolumePenaltyBps: 1000, RewardBps: 3000, LabFee: "150",
 		PeriodSeconds: 30 * day, WithdrawalDelaySeconds: 14 * day,
-		ResponseWindowSeconds: 3 * day, RulingWindowSeconds: 14 * day,
+		ResponseWindowSeconds: 3 * day, RulingWindowSeconds: 14 * day, ChallengeWindowSeconds: 14 * day,
 	}
 }
 
 // Rates are a Config's economic values in token base units.
 type Rates struct {
 	ManufacturerFloor, DistributorFloor, PharmacyFloor *big.Int
+	PrescriberFloor, LabFloor                          *big.Int
 	BondPerMonthlyDose, LockPerDose, ExcessMultiplier  *big.Int
+	Retirement                                         b.SupplyChainRetirementRules
 	Reports                                            b.ReportsParams
 }
 
@@ -82,12 +89,17 @@ func (c Config) Rates(decimals uint8) (Rates, error) {
 	r := Rates{
 		ManufacturerFloor: amount(c.ManufacturerFloor), DistributorFloor: amount(c.DistributorFloor),
 		PharmacyFloor: amount(c.PharmacyFloor), BondPerMonthlyDose: amount(c.BondPerMonthlyDose),
+		PrescriberFloor: amount(c.PrescriberFloor), LabFloor: amount(c.LabFloor),
 		LockPerDose: amount(c.LockPerDose), ExcessMultiplier: big.NewInt(c.ExcessMultiplier),
 		Reports: b.ReportsParams{
 			Stake: amount(c.ReportStake), MinPenalty: amount(c.MinPenalty),
 			UnitPenaltyMultiplier: big.NewInt(c.UnitPenaltyMultiplier),
 			VolumePenaltyBps:      big.NewInt(c.VolumePenaltyBps), RewardBps: big.NewInt(c.RewardBps),
+			LabFee:         amount(c.LabFee),
 			ResponseWindow: c.ResponseWindowSeconds, RulingWindow: c.RulingWindowSeconds,
+		},
+		Retirement: b.SupplyChainRetirementRules{
+			Fee: amount(c.LabFee), RulingWindow: c.RulingWindowSeconds, ChallengeWindow: c.ChallengeWindowSeconds,
 		},
 	}
 	return r, errors.Join(errs...)
@@ -193,6 +205,9 @@ func Deploy(ctx context.Context, auth *bind.TransactOpts, backend Backend, chain
 	if d.TokenDecimals, err = token.Decimals(&bind.CallOpts{Context: ctx}); err != nil {
 		return d, fmt.Errorf("read decimals of token %s: %w", cfg.Token, err)
 	}
+	if cfg.ChallengeWindowSeconds > cfg.WithdrawalDelaySeconds {
+		return d, errors.New("challengeWindowSeconds must not exceed withdrawalDelaySeconds, or a lab could withdraw before its finding is overturned")
+	}
 	r, err := cfg.Rates(d.TokenDecimals)
 	if err != nil {
 		return d, err
@@ -239,12 +254,12 @@ func Deploy(ctx context.Context, auth *bind.TransactOpts, backend Backend, chain
 			return
 		}},
 		{"deploy prescriptions", func() (tx *types.Transaction, err error) {
-			d.Prescriptions, tx, rx, err = b.DeployPrescriptions(auth, backend, d.Registry)
+			d.Prescriptions, tx, rx, err = b.DeployPrescriptions(auth, backend, d.Registry, d.Vault)
 			return
 		}},
 		{"deploy supply chain", func() (tx *types.Transaction, err error) {
 			d.SupplyChain, tx, supply, err = b.DeploySupplyChain(auth, backend, owner, d.Registry, d.Vault, d.Policy,
-				d.Prescriptions, r.LockPerDose, r.ExcessMultiplier)
+				d.Prescriptions, r.LockPerDose, r.ExcessMultiplier, r.Retirement)
 			return
 		}},
 		{"deploy reports", func() (tx *types.Transaction, err error) {
@@ -252,7 +267,7 @@ func Deploy(ctx context.Context, auth *bind.TransactOpts, backend Backend, chain
 			return
 		}},
 		{"set bond rates", func() (*types.Transaction, error) {
-			return vault.SetBondRates(auth, r.ManufacturerFloor, r.DistributorFloor, r.PharmacyFloor, r.BondPerMonthlyDose)
+			return vault.SetBondRates(auth, r.ManufacturerFloor, r.DistributorFloor, r.PharmacyFloor, r.PrescriberFloor, r.LabFloor, r.BondPerMonthlyDose)
 		}},
 		{"wire vault", func() (*types.Transaction, error) { return vault.SetModules(auth, d.SupplyChain, d.Reports) }},
 		{"wire volume policy", func() (*types.Transaction, error) { return policy.SetSupplyChain(auth, d.SupplyChain) }},

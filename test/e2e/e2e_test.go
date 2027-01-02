@@ -281,7 +281,7 @@ func TestNetwork(t *testing.T) {
 	// --- deployment, with claim windows short enough to run out in a test ---
 	cfg := client.DefaultConfig()
 	cfg.TreatmentFund = [20]byte{19: 0xfe}
-	cfg.ResponseWindowSeconds, cfg.WithdrawalDelaySeconds = 6, 2
+	cfg.ResponseWindowSeconds, cfg.WithdrawalDelaySeconds, cfg.ChallengeWindowSeconds = 6, 2, 2
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -300,7 +300,7 @@ func TestNetwork(t *testing.T) {
 	type member struct{ name, role, doses, bond string }
 	members := []member{
 		{"maker", "manufacturer", "100000", "60000"}, {"dist", "distributor", "100000", "60000"},
-		{"pharm", "pharmacy", "1000", "5000"}, {"doc", "prescriber", "0", ""}, {"lab", "lab", "0", ""},
+		{"pharm", "pharmacy", "1000", "5000"}, {"doc", "prescriber", "1000", "2500"}, {"lab", "lab", "0", "10000"},
 	}
 	id := map[string]string{}
 	for _, m := range members {
@@ -376,6 +376,7 @@ func TestNetwork(t *testing.T) {
 	// --- a contested claim that the lab rejects ---
 	n.expect(n.run("pharmW", "report", "volume", id["maker"], "--evidence", "photo.txt"), "case: 2")
 	n.run("makerW", "report", "contest", "2")
+	n.expect(n.run("gov", "report", "show", "2"), "lab: "+id["lab"]+" (attempt 1)")
 	n.refused("NotAssignedLab", "distW", "report", "rule", "2", "--rejected", "--report", "photo.txt")
 	n.run("labW", "report", "rule", "2", "--rejected", "--report", "photo.txt")
 	n.expect(n.run("gov", "report", "show", "2"), "status: rejected", "stake lost: 250")
@@ -397,6 +398,27 @@ func TestNetwork(t *testing.T) {
 	n.run("distA", "bond", "withdraw", id["dist"], n.addr("distA"))
 	n.expect(n.run("gov", "org", "show", id["dist"]), "bond: 58900\n", "locked: 2\n")
 	n.run("outsider", "bond", "pay-treatment-fund")
+
+	// --- a lab retires a unit, and its bonds unlock after the challenge window ---
+	old := units[2]
+	n.expect(n.run("distW", "retirement", "request", old, "--evidence", "photo.txt"), "retirement: 1")
+	n.expect(n.run("gov", "retirement", "show", "1"), "status: with a lab", "lab: "+id["lab"]+"\n")
+	n.refused("NotAssignedLab", "distW", "retirement", "rule", "1", "--confirmed", "--report", "photo.txt")
+	n.run("labW", "retirement", "rule", "1", "--confirmed", "--report", "photo.txt")
+	n.expect(n.run("gov", "unit", "show", old), "status: retirement confirmed", "handler "+id["dist"]+" locked: 2")
+	deadline = time.Now().Add(20 * time.Second)
+	for {
+		out, err := n.try("outsider", "retirement", "finalize", "1")
+		if err == nil {
+			break
+		}
+		if !strings.Contains(out, "TooEarly") || time.Now().After(deadline) {
+			t.Fatalf("finalize: %v\n%s", err, out)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	n.expect(n.run("gov", "unit", "show", old), "status: retired", "handler "+id["dist"]+" locked: 0")
+	n.expect(n.run("gov", "org", "show", id["lab"]), "bond: 10300\n") // two fees of 150
 
 	// --- the stopped validator catches up and agrees ---
 	n.start(3)
